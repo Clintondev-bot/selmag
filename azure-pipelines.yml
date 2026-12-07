@@ -52,9 +52,15 @@ stages:
               docker image ls --filter "reference=selmag-*"
             displayName: docker build backend y frontend
 
-          - publish: $(Build.SourcesDirectory)/selmag-database/init.sql
+          - script: |
+              mkdir -p "$(Build.ArtifactStagingDirectory)/database"
+              cp "$(Build.SourcesDirectory)/selmag-database/init.sql" "$(Build.ArtifactStagingDirectory)/database/"
+              cp -r "$(Build.SourcesDirectory)/selmag-database/migraciones" "$(Build.ArtifactStagingDirectory)/database/"
+            displayName: Preparar init.sql y migraciones
+
+          - publish: $(Build.ArtifactStagingDirectory)/database
             artifact: database
-            displayName: Guardar init.sql como artefacto
+            displayName: Guardar init.sql y migraciones como artefacto
 
           - publish: $(Build.SourcesDirectory)/selmag
             artifact: infraestructura
@@ -84,17 +90,34 @@ stages:
                     cp -r "$ORIGEN/infra/." /opt/selmag/infra/
                     cp -r "$ORIGEN/k8s/." /opt/selmag/k8s/
                     cp "$(Pipeline.Workspace)/database/init.sql" /opt/selmag/database/init.sql
+                    mkdir -p /opt/selmag/database/migraciones
+                    cp "$(Pipeline.Workspace)"/database/migraciones/*.sql /opt/selmag/database/migraciones/
                     ls -la /opt/selmag
                   displayName: Publicar archivos en /opt/selmag
 
                 - script: |
                     set -e
                     cd /opt/selmag
+                    grep -q '^JWT_SECRET=' .env || echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
                     sed -i '/^BACKEND_TAG=/d;/^FRONTEND_TAG=/d' .env
                     printf 'BACKEND_TAG=%s\nFRONTEND_TAG=%s\n' $(Build.BuildId) $(Build.BuildId) >> .env
                     docker compose up -d --remove-orphans
                     docker compose ps
                   displayName: docker compose up (3 contenedores)
+
+                - script: |
+                    set -e
+                    cd /opt/selmag
+                    set -a; . ./.env; set +a
+                    for i in $(seq 1 30); do
+                      docker exec selmag-db pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1 && break
+                      sleep 2
+                    done
+                    for f in database/migraciones/*.sql; do
+                      echo "== Aplicando $(basename "$f") =="
+                      docker exec -i selmag-db psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < "$f"
+                    done
+                  displayName: Aplicar migraciones de la base de datos
 
                 - script: |
                     set -e

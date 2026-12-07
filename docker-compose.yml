@@ -46,6 +46,7 @@ services:
       PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       APP_VERSION: ${BACKEND_TAG:-latest}
+      JWT_SECRET: ${JWT_SECRET:-selmag-desarrollo-cambiar}
       TZ: America/Lima
     depends_on:
       db:

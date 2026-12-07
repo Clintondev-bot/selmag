@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Desplegar SELMAG en Kubernetes (k3s) dentro de vm-selmag.
-# Ejecutar DENTRO de la VM, desde la carpeta selmag:  bash infra/04-kubernetes.sh
+# Ejecutar DENTRO de la VM:  bash /opt/selmag/infra/04-kubernetes.sh
+# Las imágenes selmag-backend y selmag-frontend las construyen los pipelines de Azure DevOps.
 # Para volver a Docker Compose:                        bash infra/05-volver-a-compose.sh
 set -e
-cd "$(dirname "$0")/.."
+cd /opt/selmag
 
 if [ ! -f .env ]; then
   echo "Falta el archivo .env (cp .env.example .env y pon la contraseña)"; exit 1
 fi
 set -a; . ./.env; set +a
 
-echo "== 1. Actualizar código y construir imágenes =="
-git pull
-docker compose build
+echo "== 1. Comprobar que existen las imágenes construidas por los pipelines =="
+docker image inspect selmag-backend:latest selmag-frontend:latest >/dev/null
 
 echo "== 2. Detener Docker Compose (libera el puerto 80) =="
 docker compose down

@@ -1,0 +1,118 @@
+# Pipeline de INTEGRACIÓN Y DESPLIEGUE COMPLETO de SELMAG
+#
+# Descarga el código real de los 4 repositorios, construye las 3 capas,
+# levanta la solución completa en vm-selmag y prueba de punta a punta:
+#   navegador -> Nginx (selmag-web) -> API (selmag-api) -> PostgreSQL (selmag-db)
+#
+# Se usa para la primera instalación y cada vez que cambia la infraestructura
+# (docker-compose.yml, scripts o manifiestos). Los cambios de una sola capa
+# los publica el pipeline de su propio repositorio.
+
+trigger:
+  branches:
+    include: [main]
+
+resources:
+  repositories:
+    - repository: frontend
+      type: github
+      name: Clintondev-bot/selmag-frontend
+      endpoint: github-selmag
+      ref: main
+    - repository: backend
+      type: github
+      name: Clintondev-bot/selmag-backend
+      endpoint: github-selmag
+      ref: main
+    - repository: database
+      type: github
+      name: Clintondev-bot/selmag-database
+      endpoint: github-selmag
+      ref: main
+
+pool:
+  name: selmag-vm
+
+stages:
+  - stage: Build
+    displayName: Construir las 3 capas
+    jobs:
+      - job: imagenes
+        steps:
+          - checkout: self
+          - checkout: frontend
+          - checkout: backend
+          - checkout: database
+
+          - script: |
+              set -e
+              cd "$(Build.SourcesDirectory)"
+              docker build -t selmag-backend:$(Build.BuildId)  -t selmag-backend:latest  selmag-backend
+              docker build -t selmag-frontend:$(Build.BuildId) -t selmag-frontend:latest selmag-frontend
+              docker image ls --filter "reference=selmag-*"
+            displayName: docker build backend y frontend
+
+          - publish: $(Build.SourcesDirectory)/selmag-database/init.sql
+            artifact: database
+            displayName: Guardar init.sql como artefacto
+
+          - publish: $(Build.SourcesDirectory)/selmag
+            artifact: infraestructura
+            displayName: Guardar docker-compose y scripts como artefacto
+
+  - stage: Deploy
+    displayName: Desplegar y probar de punta a punta
+    dependsOn: Build
+    jobs:
+      - deployment: produccion
+        displayName: Solución completa en vm-selmag
+        environment: produccion
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: infraestructura
+                - download: current
+                  artifact: database
+
+                - script: |
+                    set -e
+                    ORIGEN="$(Pipeline.Workspace)/infraestructura"
+                    cp "$ORIGEN/docker-compose.yml" /opt/selmag/
+                    mkdir -p /opt/selmag/infra /opt/selmag/k8s /opt/selmag/database
+                    cp -r "$ORIGEN/infra/." /opt/selmag/infra/
+                    cp -r "$ORIGEN/k8s/." /opt/selmag/k8s/
+                    cp "$(Pipeline.Workspace)/database/init.sql" /opt/selmag/database/init.sql
+                    ls -la /opt/selmag
+                  displayName: Publicar archivos en /opt/selmag
+
+                - script: |
+                    set -e
+                    cd /opt/selmag
+                    sed -i '/^BACKEND_TAG=/d;/^FRONTEND_TAG=/d' .env
+                    printf 'BACKEND_TAG=%s\nFRONTEND_TAG=%s\n' $(Build.BuildId) $(Build.BuildId) >> .env
+                    docker compose up -d --remove-orphans
+                    docker compose ps
+                  displayName: docker compose up (3 contenedores)
+
+                - script: |
+                    set -e
+                    echo "Esperando a que la API esté sana..."
+                    for i in $(seq 1 30); do
+                      curl -fs http://localhost/api/health >/dev/null && break
+                      sleep 2
+                    done
+                    echo "1) Salud de la API y de la base de datos"
+                    curl -fs http://localhost/api/health | tee /tmp/salud.json; echo
+                    grep -q '"db":"ok"' /tmp/salud.json
+                    echo "2) Página Angular servida por Nginx"
+                    curl -fs http://localhost/ | grep -qi "<app-root" && echo "OK"
+                    echo "3) Datos reales desde PostgreSQL a través de Nginx y la API"
+                    curl -fs http://localhost/api/categorias | grep -q '"slug":"tableros"' && echo "OK"
+                    curl -fs http://localhost/api/productos/SEL-TM-24 | grep -q '"sku":"SEL-TM-24"' && echo "OK"
+                    echo "4) Puertos internos cerrados hacia fuera (solo 80 publicado)"
+                    docker port selmag-api | grep -q . && { echo "ERROR: la API publica un puerto"; exit 1; } || echo "OK: API solo en red interna"
+                    docker port selmag-db  | grep -q . && { echo "ERROR: la BD publica un puerto"; exit 1; } || echo "OK: BD solo en red interna"
+                    echo "Prueba de integración completa: OK"
+                  displayName: Prueba de integración de punta a punta

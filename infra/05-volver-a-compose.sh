@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Detener Kubernetes (k3s) y volver a publicar SELMAG con Docker Compose.
-# Ejecutar DENTRO de la VM: bash infra/05-volver-a-compose.sh
+# Ejecutar DENTRO de la VM: bash /opt/selmag/infra/05-volver-a-compose.sh
 set -e
-cd "$(dirname "$0")/.."
+cd /opt/selmag
 
 echo "== Eliminando los recursos de SELMAG en Kubernetes =="
 if command -v k3s >/dev/null 2>&1; then

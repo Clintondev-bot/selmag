@@ -3,6 +3,15 @@
 #   frontend (Nginx + Angular)  ->  backend (Node.js + Express)  ->  db (PostgreSQL)
 # Solo el frontend publica un puerto hacia Internet (80).
 # El backend y la base de datos quedan en la red interna "selmag-net".
+#
+# Cada capa vive en su propio repositorio de GitHub y su pipeline de
+# Azure DevOps construye la imagen en vm-selmag:
+#   selmag-frontend  -> imagen selmag-frontend:<n.º de build>
+#   selmag-backend   -> imagen selmag-backend:<n.º de build>
+#   selmag-database  -> archivo database/init.sql
+# Este archivo se publica en /opt/selmag y ahí se ejecuta.
+
+name: selmag
 
 services:
   db:
@@ -18,7 +27,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -26,7 +35,7 @@ services:
       - selmag-net
 
   backend:
-    build: ./backend
+    image: selmag-backend:${BACKEND_TAG:-latest}
     container_name: selmag-api
     restart: unless-stopped
     environment:
@@ -36,15 +45,21 @@ services:
       PGDATABASE: ${POSTGRES_DB}
       PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
+      APP_VERSION: ${BACKEND_TAG:-latest}
       TZ: America/Lima
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     networks:
       - selmag-net
 
   frontend:
-    build: ./frontend
+    image: selmag-frontend:${FRONTEND_TAG:-latest}
     container_name: selmag-web
     restart: unless-stopped
     ports:

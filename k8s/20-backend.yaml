@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: selmag-backend:latest      # imagen construida con "docker compose build"
+          image: selmag-backend:latest      # imagen construida por el pipeline de selmag-backend
           imagePullPolicy: Never            # usar la imagen local, no descargarla
           ports:
             - containerPort: 3000

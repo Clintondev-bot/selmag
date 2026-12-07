@@ -106,6 +106,8 @@ stages:
                     echo "1) Salud de la API y de la base de datos"
                     curl -fs http://localhost/api/health | tee /tmp/salud.json; echo
                     grep -q '"db":"ok"' /tmp/salud.json
+                    grep -q '"version":"$(Build.BuildId)"' /tmp/salud.json || { echo "ERROR: responde otra versión de la API"; exit 1; }
+                    echo "OK: versión $(Build.BuildId) en línea"
                     echo "2) Página Angular servida por Nginx"
                     curl -fs http://localhost/ | grep -qi "<app-root" && echo "OK"
                     echo "3) Datos reales desde PostgreSQL a través de Nginx y la API"

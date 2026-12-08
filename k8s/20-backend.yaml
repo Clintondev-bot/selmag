@@ -20,10 +20,12 @@ spec:
     metadata:
       labels: { app: backend, capa: negocio }
     spec:
+      imagePullSecrets:
+        - name: acr-selmag                  # credenciales de ACR (Secret creado por k8s-desplegar.sh)
       containers:
         - name: api
-          image: selmag-backend:__TAG__     # imagen construida por el pipeline en la misma VM
-          imagePullPolicy: Never            # usar la imagen local de Docker, no descargarla
+          image: selmagclinton.azurecr.io/selmag-backend:__TAG__   # imagen guardada en Azure Container Registry
+          imagePullPolicy: Always           # Kubernetes la descarga desde ACR
           lifecycle:
             preStop:                        # antes de apagarse espera 5 s: Kubernetes deja de
               exec:                         # enviarle tráfico y así no se corta ninguna petición

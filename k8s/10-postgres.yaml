@@ -1,7 +1,9 @@
 # ===== Capa de datos: PostgreSQL 16 =====
 # Requiere (los crea infra/k8s-desplegar.sh a partir de /opt/selmag/.env; no se suben a GitHub):
 #   Secret    selmag-db      -> POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
-#   ConfigMap selmag-initdb  -> 01-init.sql (solo se ejecuta con el disco vacío)
+#   Secret    acr-selmag     -> credenciales para descargar la imagen desde Azure Container Registry
+# La imagen selmag-database (PostgreSQL 16 + init.sql) la construye el pipeline de selmag-database.
+# init.sql solo se ejecuta cuando el disco está vacío (primera instalación).
 
 # Disco persistente: los datos sobreviven aunque el pod se reinicie o se recree
 apiVersion: v1
@@ -31,9 +33,12 @@ spec:
     metadata:
       labels: { app: db, capa: datos }
     spec:
+      imagePullSecrets:
+        - name: acr-selmag
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: selmagclinton.azurecr.io/selmag-database:__TAG__   # PostgreSQL 16 + init.sql, desde ACR
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5432
           envFrom:
@@ -47,8 +52,6 @@ spec:
           volumeMounts:
             - name: datos
               mountPath: /var/lib/postgresql/data
-            - name: initdb
-              mountPath: /docker-entrypoint-initdb.d
           # Recibe conexiones solo cuando PostgreSQL ya responde por TCP
           readinessProbe:
             exec:
@@ -68,9 +71,6 @@ spec:
         - name: datos
           persistentVolumeClaim:
             claimName: pgdata
-        - name: initdb
-          configMap:
-            name: selmag-initdb
 ---
 # Service interno: la API se conecta a "db:5432". Tipo ClusterIP = no se ve desde Internet.
 apiVersion: v1

@@ -14,7 +14,7 @@ La solución tiene **3 componentes de software**, uno por capa, y cada uno vive 
 | Datos | [selmag-database](https://github.com/Clintondev-bot/selmag-database) | PostgreSQL 16 | Deployment `db` + volumen `pgdata` | 5432 (interno, ClusterIP) |
 | Infraestructura | **selmag** (este) | Kubernetes (k3s), Bash | — | — |
 
-Las 3 capas corren en **Kubernetes (k3s)**, en el namespace `selmag`. Servidor: **vm-selmag**, máquina virtual de Azure con Ubuntu Server 24.04 LTS, Standard_D2alds_v7 (2 vCPU, 4 GiB de RAM), región East US.
+Las 3 capas corren en **Kubernetes (k3s)**, en el namespace `selmag`. Sus imágenes se guardan en **Azure Container Registry** (`selmagclinton.azurecr.io`): cada pipeline construye la imagen, la sube a ACR con el número de build y Kubernetes la descarga desde ahí. Servidor: **vm-selmag**, máquina virtual de Azure con Ubuntu Server 24.04 LTS, Standard_D2alds_v7 (2 vCPU, 4 GiB de RAM), región East US.
 
 ![Diagrama de despliegue](docs/diagrama-despliegue.png)
 

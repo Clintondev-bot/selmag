@@ -1,7 +1,8 @@
 # Pipeline de INTEGRACIÓN Y DESPLIEGUE COMPLETO de SELMAG
 #
-# Descarga el código real de los 4 repositorios, construye las 3 capas,
-# las despliega en Kubernetes (k3s) dentro de vm-selmag y prueba de punta a punta:
+# Descarga el código real de los 4 repositorios, construye las 3 imágenes,
+# las sube a Azure Container Registry (selmagclinton.azurecr.io), las despliega
+# en Kubernetes (k3s) dentro de vm-selmag y prueba de punta a punta:
 #   navegador -> Nginx (selmag-web) -> API (selmag-api) -> PostgreSQL (selmag-db)
 #
 # Se usa para la primera instalación y cada vez que cambia la infraestructura
@@ -33,6 +34,9 @@ resources:
 pool:
   name: selmag-vm
 
+variables:
+  acr: selmagclinton.azurecr.io      # Azure Container Registry
+
 stages:
   - stage: Build
     displayName: Construir las 3 capas
@@ -47,10 +51,21 @@ stages:
           - script: |
               set -e
               cd "$(Build.SourcesDirectory)"
-              docker build -t selmag-backend:$(Build.BuildId)  -t selmag-backend:latest  selmag-backend
-              docker build -t selmag-frontend:$(Build.BuildId) -t selmag-frontend:latest selmag-frontend
-              docker image ls --filter "reference=selmag-*"
-            displayName: docker build backend y frontend
+              for capa in selmag-backend selmag-frontend selmag-database; do
+                docker build -t $(acr)/$capa:$(Build.BuildId) -t $(acr)/$capa:latest $capa
+              done
+              docker image ls --filter "reference=$(acr)/*"
+            displayName: docker build de las 3 capas
+
+          - script: |
+              set -e
+              set -a; . /opt/selmag/.env; set +a
+              echo "$ACR_CLAVE" | docker login $(acr) -u "$ACR_USUARIO" --password-stdin
+              for capa in selmag-backend selmag-frontend selmag-database; do
+                docker push $(acr)/$capa:$(Build.BuildId)
+                docker push $(acr)/$capa:latest
+              done
+            displayName: Subir las 3 imágenes a Azure Container Registry
 
           - script: |
               mkdir -p "$(Build.ArtifactStagingDirectory)/database"
@@ -97,7 +112,7 @@ stages:
 
                 - script: |
                     set -e
-                    bash /opt/selmag/infra/k8s-desplegar.sh $(Build.BuildId) $(Build.BuildId)
+                    bash /opt/selmag/infra/k8s-desplegar.sh $(Build.BuildId) $(Build.BuildId) $(Build.BuildId)
                   displayName: Desplegar en Kubernetes (k3s) y aplicar migraciones
 
                 - script: |

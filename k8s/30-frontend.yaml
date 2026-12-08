@@ -19,10 +19,12 @@ spec:
     metadata:
       labels: { app: frontend, capa: presentacion }
     spec:
+      imagePullSecrets:
+        - name: acr-selmag                  # credenciales de ACR (Secret creado por k8s-desplegar.sh)
       containers:
         - name: web
-          image: selmag-frontend:__TAG__
-          imagePullPolicy: Never
+          image: selmagclinton.azurecr.io/selmag-frontend:__TAG__   # imagen guardada en Azure Container Registry
+          imagePullPolicy: Always           # Kubernetes la descarga desde ACR
           lifecycle:
             preStop:                        # antes de apagarse espera 5 s: Kubernetes deja de
               exec:                         # enviarle tráfico y así no se corta ninguna petición

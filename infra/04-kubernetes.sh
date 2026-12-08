@@ -36,7 +36,7 @@ until kubectl get nodes 2>/dev/null | grep -q " Ready"; do sleep 3; done
 kubectl get nodes
 
 echo "== 4. Desplegar SELMAG en Kubernetes =="
-bash infra/k8s-desplegar.sh "$TAG_BACKEND" "$TAG_FRONTEND"
+bash infra/k8s-desplegar.sh "$TAG_BACKEND" "$TAG_FRONTEND" "${DATABASE_TAG:-latest}"
 
 if [ -n "$RESPALDO" ]; then
   echo "== 5. Restaurar los datos en el PostgreSQL de Kubernetes =="

@@ -23,6 +23,10 @@ spec:
         - name: web
           image: selmag-frontend:__TAG__
           imagePullPolicy: Never
+          lifecycle:
+            preStop:                        # antes de apagarse espera 5 s: Kubernetes deja de
+              exec:                         # enviarle tráfico y así no se corta ninguna petición
+                command: ["sh", "-c", "sleep 5"]
           ports:
             - containerPort: 80
           readinessProbe:

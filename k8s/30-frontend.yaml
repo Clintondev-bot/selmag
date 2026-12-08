@@ -1,4 +1,5 @@
 # ===== Capa de presentación: Nginx + Angular =====
+# __TAG__ es el número de build; lo reemplaza el pipeline de selmag-frontend.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,6 +8,11 @@ metadata:
   labels: { app: frontend, capa: presentacion }
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels: { app: frontend }
   template:
@@ -15,26 +21,31 @@ spec:
     spec:
       containers:
         - name: web
-          image: selmag-frontend:latest
+          image: selmag-frontend:__TAG__
           imagePullPolicy: Never
           ports:
             - containerPort: 80
           readinessProbe:
             httpGet: { path: /, port: 80 }
             initialDelaySeconds: 3
-            periodSeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: 80 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
           resources:
             requests: { cpu: 50m, memory: 32Mi }
             limits:   { memory: 128Mi }
 ---
-# Service público: expone la tienda en el puerto 80 de la VM
+# Service público: expone la tienda en el puerto 80 de la VM.
+# En k3s, el tipo LoadBalancer lo atiende ServiceLB en el puerto 80 del nodo.
 apiVersion: v1
 kind: Service
 metadata:
   name: frontend
   namespace: selmag
 spec:
-  type: LoadBalancer              # en k3s lo atiende ServiceLB en el puerto 80 del nodo
+  type: LoadBalancer
   selector: { app: frontend }
   ports:
     - port: 80

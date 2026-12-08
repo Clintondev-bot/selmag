@@ -1,9 +1,9 @@
-# ===== Capa de datos: PostgreSQL =====
-# Requiere (los crea infra/04-kubernetes.sh, no se suben a GitHub):
+# ===== Capa de datos: PostgreSQL 16 =====
+# Requiere (los crea infra/k8s-desplegar.sh a partir de /opt/selmag/.env; no se suben a GitHub):
 #   Secret    selmag-db      -> POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD
-#   ConfigMap selmag-initdb  -> 01-init.sql
+#   ConfigMap selmag-initdb  -> 01-init.sql (solo se ejecuta con el disco vacío)
 
-# Disco persistente: los datos sobreviven aunque el pod se reinicie
+# Disco persistente: los datos sobreviven aunque el pod se reinicie o se recree
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -22,7 +22,7 @@ metadata:
   namespace: selmag
   labels: { app: db, capa: datos }
 spec:
-  replicas: 1                     # una sola instancia: la base no se replica así
+  replicas: 1                     # una sola instancia: PostgreSQL no se replica así
   strategy:
     type: Recreate                # el disco solo puede usarlo un pod a la vez
   selector:
@@ -49,11 +49,18 @@ spec:
               mountPath: /var/lib/postgresql/data
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
+          # Recibe conexiones solo cuando PostgreSQL ya responde por TCP
           readinessProbe:
             exec:
-              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             initialDelaySeconds: 5
             periodSeconds: 10
+          # Si deja de responder, Kubernetes reinicia el contenedor
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 30
+            periodSeconds: 20
           resources:
             requests: { cpu: 100m, memory: 128Mi }
             limits:   { memory: 512Mi }
@@ -65,14 +72,14 @@ spec:
           configMap:
             name: selmag-initdb
 ---
-# Service interno: la API se conecta a "db:5432" (igual que en Docker Compose)
+# Service interno: la API se conecta a "db:5432". Tipo ClusterIP = no se ve desde Internet.
 apiVersion: v1
 kind: Service
 metadata:
   name: db
   namespace: selmag
 spec:
-  type: ClusterIP                 # solo accesible dentro del clúster
+  type: ClusterIP
   selector: { app: db }
   ports:
     - port: 5432

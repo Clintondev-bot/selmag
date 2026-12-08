@@ -1,53 +1,60 @@
 #!/usr/bin/env bash
-# Desplegar SELMAG en Kubernetes (k3s) dentro de vm-selmag.
-# Ejecutar DENTRO de la VM:  bash /opt/selmag/infra/04-kubernetes.sh
-# Las imágenes selmag-backend y selmag-frontend las construyen los pipelines de Azure DevOps.
-# Para volver a Docker Compose:                        bash infra/05-volver-a-compose.sh
-set -e
+# Pasar SELMAG de Docker Compose a Kubernetes (k3s) en vm-selmag, CONSERVANDO LOS DATOS.
+# Se ejecuta UNA SOLA VEZ, dentro de la VM:
+#   bash /opt/selmag/infra/04-kubernetes.sh
+# Para volver a Docker Compose:  bash /opt/selmag/infra/05-volver-a-compose.sh
+set -euo pipefail
 cd /opt/selmag
-
-if [ ! -f .env ]; then
-  echo "Falta el archivo .env (cp .env.example .env y pon la contraseña)"; exit 1
-fi
 set -a; . ./.env; set +a
+TAG_BACKEND="${BACKEND_TAG:-latest}"
+TAG_FRONTEND="${FRONTEND_TAG:-latest}"
+mkdir -p respaldos
+RESPALDO="respaldos/compose-$(date +%Y%m%d-%H%M%S).sql"
 
-echo "== 1. Comprobar que existen las imágenes construidas por los pipelines =="
-docker image inspect selmag-backend:latest selmag-frontend:latest >/dev/null
+echo "== 1. Respaldo de la base de datos actual (Docker Compose) =="
+if [ -n "$(docker ps -q -f name=^selmag-db$)" ]; then
+  docker exec selmag-db pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner > "$RESPALDO"
+  echo "Respaldo guardado en /opt/selmag/$RESPALDO ($(wc -l < "$RESPALDO") líneas)"
+else
+  echo "selmag-db no está corriendo en Docker Compose: no hay datos que copiar"
+  RESPALDO=""
+fi
 
-echo "== 2. Detener Docker Compose (libera el puerto 80) =="
+echo "== 2. Detener Docker Compose (libera el puerto 80; el volumen pgdata se conserva) =="
 docker compose down
 
-echo "== 3. Instalar k3s (Kubernetes liviano) usando Docker como runtime =="
+echo "== 3. Encender k3s (Kubernetes liviano) usando Docker como motor de contenedores =="
 if ! command -v k3s >/dev/null 2>&1; then
   curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--docker --disable traefik --write-kubeconfig-mode 644" sh -
 else
   sudo systemctl enable --now k3s
 fi
+sudo chmod 644 /etc/rancher/k3s/k3s.yaml       # el agente de Azure Pipelines usa kubectl
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 echo "Esperando a que el nodo esté listo..."
 until kubectl get nodes 2>/dev/null | grep -q " Ready"; do sleep 3; done
 kubectl get nodes
 
-echo "== 4. Crear namespace, Secret y ConfigMap =="
-kubectl apply -f k8s/00-namespace.yaml
-kubectl -n selmag create secret generic selmag-db \
-  --from-literal=POSTGRES_DB="$POSTGRES_DB" \
-  --from-literal=POSTGRES_USER="$POSTGRES_USER" \
-  --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
-  --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n selmag create configmap selmag-initdb \
-  --from-file=01-init.sql=database/init.sql \
-  --dry-run=client -o yaml | kubectl apply -f -
+echo "== 4. Desplegar SELMAG en Kubernetes =="
+bash infra/k8s-desplegar.sh "$TAG_BACKEND" "$TAG_FRONTEND"
 
-echo "== 5. Desplegar las 3 capas =="
-kubectl apply -f k8s/
-kubectl -n selmag rollout restart deployment/backend deployment/frontend >/dev/null
-for d in db backend frontend; do
-  kubectl -n selmag rollout status deployment/$d --timeout=300s
-done
+if [ -n "$RESPALDO" ]; then
+  echo "== 5. Restaurar los datos en el PostgreSQL de Kubernetes =="
+  kubectl -n selmag scale deployment/backend --replicas=0
+  kubectl -n selmag exec -i deploy/db -- \
+    sh -c 'psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < "$RESPALDO"
+  for f in database/migraciones/*.sql; do
+    kubectl -n selmag exec -i deploy/db -- \
+      sh -c 'psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < "$f"
+  done
+  kubectl -n selmag scale deployment/backend --replicas=2
+  kubectl -n selmag rollout status deployment/backend --timeout=300s
+  echo "SELECT 'Pedidos: ' || COUNT(*) FROM pedidos UNION ALL SELECT 'Usuarios: ' || COUNT(*) FROM clientes;" | \
+    kubectl -n selmag exec -i deploy/db -- sh -c 'psql -t -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+fi
 
-echo "== 6. Estado del clúster =="
-kubectl -n selmag get pods,svc -o wide
-sleep 3
-echo "Prueba de la API:"
-curl -s http://localhost/api/health; echo
+echo "== 6. Prueba =="
+for i in $(seq 1 20); do curl -fs http://localhost/api/health && break; sleep 3; done; echo
+kubectl -n selmag get pods -o wide
+echo
+echo "Listo: SELMAG corre en Kubernetes. Ahora ejecuta el pipeline selmag-completo en Azure DevOps."

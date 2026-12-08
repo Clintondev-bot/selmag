@@ -1,7 +1,7 @@
 # Pipeline de INTEGRACIÓN Y DESPLIEGUE COMPLETO de SELMAG
 #
 # Descarga el código real de los 4 repositorios, construye las 3 capas,
-# levanta la solución completa en vm-selmag y prueba de punta a punta:
+# las despliega en Kubernetes (k3s) dentro de vm-selmag y prueba de punta a punta:
 #   navegador -> Nginx (selmag-web) -> API (selmag-api) -> PostgreSQL (selmag-db)
 #
 # Se usa para la primera instalación y cada vez que cambia la infraestructura
@@ -97,47 +97,39 @@ stages:
 
                 - script: |
                     set -e
-                    cd /opt/selmag
-                    grep -q '^JWT_SECRET=' .env || echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
-                    sed -i '/^BACKEND_TAG=/d;/^FRONTEND_TAG=/d' .env
-                    printf 'BACKEND_TAG=%s\nFRONTEND_TAG=%s\n' $(Build.BuildId) $(Build.BuildId) >> .env
-                    docker compose up -d --remove-orphans
-                    docker compose ps
-                  displayName: docker compose up (3 contenedores)
+                    bash /opt/selmag/infra/k8s-desplegar.sh $(Build.BuildId) $(Build.BuildId)
+                  displayName: Desplegar en Kubernetes (k3s) y aplicar migraciones
 
                 - script: |
                     set -e
-                    cd /opt/selmag
-                    set -a; . ./.env; set +a
-                    for i in $(seq 1 30); do
-                      docker exec selmag-db pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1 && break
-                      sleep 2
-                    done
-                    for f in database/migraciones/*.sql; do
-                      echo "== Aplicando $(basename "$f") =="
-                      docker exec -i selmag-db psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 < "$f"
-                    done
-                  displayName: Aplicar migraciones de la base de datos
-
-                - script: |
-                    set -e
-                    echo "Esperando a que la API esté sana..."
+                    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+                    fallo() { echo "ERROR: $1"; exit 1; }
+                    echo "Esperando a que la API responda..."
                     for i in $(seq 1 30); do
                       curl -fs http://localhost/api/health >/dev/null && break
                       sleep 2
                     done
                     echo "1) Salud de la API y de la base de datos"
                     curl -fs http://localhost/api/health | tee /tmp/salud.json; echo
-                    grep -q '"db":"ok"' /tmp/salud.json
-                    grep -q '"version":"$(Build.BuildId)"' /tmp/salud.json || { echo "ERROR: responde otra versión de la API"; exit 1; }
+                    grep -q '"db":"ok"' /tmp/salud.json || fallo "la API no llega a PostgreSQL"
+                    grep -q '"version":"$(Build.BuildId)"' /tmp/salud.json || fallo "responde otra versión de la API"
                     echo "OK: versión $(Build.BuildId) en línea"
                     echo "2) Página Angular servida por Nginx"
-                    curl -fs http://localhost/ | grep -qi "<app-root" && echo "OK"
+                    curl -fs http://localhost/ | grep -qi "<app-root" || fallo "no carga la página"
+                    echo "OK"
                     echo "3) Datos reales desde PostgreSQL a través de Nginx y la API"
-                    curl -fs http://localhost/api/categorias | grep -q '"slug":"tableros"' && echo "OK"
-                    curl -fs http://localhost/api/productos/SEL-TM-24 | grep -q '"sku":"SEL-TM-24"' && echo "OK"
-                    echo "4) Puertos internos cerrados hacia fuera (solo 80 publicado)"
-                    docker port selmag-api | grep -q . && { echo "ERROR: la API publica un puerto"; exit 1; } || echo "OK: API solo en red interna"
-                    docker port selmag-db  | grep -q . && { echo "ERROR: la BD publica un puerto"; exit 1; } || echo "OK: BD solo en red interna"
+                    curl -fs http://localhost/api/categorias | grep -q '"slug":"tableros"' || fallo "no llegan las categorías"
+                    curl -fs http://localhost/api/productos/SEL-TM-24 | grep -q '"sku":"SEL-TM-24"' || fallo "no llega el producto"
+                    echo "OK"
+                    echo "4) Solo la tienda es pública: la API y la base son ClusterIP (red interna)"
+                    [ "$(kubectl -n selmag get svc frontend -o jsonpath='{.spec.type}')" = "LoadBalancer" ] || fallo "frontend no es LoadBalancer"
+                    [ "$(kubectl -n selmag get svc backend  -o jsonpath='{.spec.type}')" = "ClusterIP" ] || fallo "la API está expuesta"
+                    [ "$(kubectl -n selmag get svc db       -o jsonpath='{.spec.type}')" = "ClusterIP" ] || fallo "la base está expuesta"
+                    echo "OK: frontend LoadBalancer · backend y db ClusterIP"
+                    echo "5) Réplicas disponibles"
+                    [ "$(kubectl -n selmag get deploy backend  -o jsonpath='{.status.availableReplicas}')" = "2" ] || fallo "la API no tiene 2 réplicas"
+                    [ "$(kubectl -n selmag get deploy frontend -o jsonpath='{.status.availableReplicas}')" = "2" ] || fallo "la web no tiene 2 réplicas"
+                    echo "OK: 2 réplicas de la API y 2 de la web"
+                    kubectl -n selmag get pods -o wide
                     echo "Prueba de integración completa: OK"
                   displayName: Prueba de integración de punta a punta

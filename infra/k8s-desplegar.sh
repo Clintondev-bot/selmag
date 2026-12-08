@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Despliega o actualiza SELMAG completo en Kubernetes (k3s) dentro de vm-selmag.
+# Lo usa el pipeline selmag-completo y el script de migración 04-kubernetes.sh.
+#
+# Uso:  bash /opt/selmag/infra/k8s-desplegar.sh <tag_backend> <tag_frontend>
+#       (los tags son números de build de Azure DevOps; las imágenes ya existen en la VM)
+set -euo pipefail
+cd /opt/selmag
+export KUBECONFIG="${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
+
+TAG_BACKEND="${1:?Falta el tag del backend}"
+TAG_FRONTEND="${2:?Falta el tag del frontend}"
+
+# Variables de la base y secreto de sesión (archivo local, no está en GitHub)
+grep -q '^JWT_SECRET=' .env || echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
+set -a; . ./.env; set +a
+
+echo "== 1. Comprobar que existen las imágenes construidas por los pipelines =="
+docker image inspect "selmag-backend:$TAG_BACKEND" "selmag-frontend:$TAG_FRONTEND" >/dev/null
+echo "selmag-backend:$TAG_BACKEND y selmag-frontend:$TAG_FRONTEND disponibles"
+
+echo "== 2. Namespace, Secrets y ConfigMap =="
+kubectl apply -f k8s/00-namespace.yaml
+kubectl -n selmag create secret generic selmag-db \
+  --from-literal=POSTGRES_DB="$POSTGRES_DB" \
+  --from-literal=POSTGRES_USER="$POSTGRES_USER" \
+  --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n selmag create secret generic selmag-app \
+  --from-literal=JWT_SECRET="$JWT_SECRET" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n selmag create configmap selmag-initdb \
+  --from-file=01-init.sql=database/init.sql \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+echo "== 3. Capa de datos (PostgreSQL) =="
+kubectl apply -f k8s/10-postgres.yaml
+kubectl -n selmag rollout status deployment/db --timeout=300s
+
+echo "== 4. Migraciones de la base de datos (sin borrar datos) =="
+for f in database/migraciones/*.sql; do
+  [ -e "$f" ] || continue
+  echo "Aplicando $(basename "$f")"
+  kubectl -n selmag exec -i deploy/db -- \
+    sh -c 'psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < "$f"
+done
+
+echo "== 5. Capas de negocio y presentación (rolling update) =="
+sed "s/__TAG__/$TAG_BACKEND/g"  k8s/20-backend.yaml  | kubectl apply -f -
+sed "s/__TAG__/$TAG_FRONTEND/g" k8s/30-frontend.yaml | kubectl apply -f -
+kubectl -n selmag rollout status deployment/backend  --timeout=300s
+kubectl -n selmag rollout status deployment/frontend --timeout=300s
+
+# Guardar las versiones publicadas
+sed -i '/^BACKEND_TAG=/d;/^FRONTEND_TAG=/d' .env
+printf 'BACKEND_TAG=%s\nFRONTEND_TAG=%s\n' "$TAG_BACKEND" "$TAG_FRONTEND" >> .env
+
+echo "== 6. Estado del clúster =="
+kubectl -n selmag get deployments,pods,services -o wide

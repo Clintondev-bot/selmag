@@ -1,4 +1,6 @@
 # ===== Capa de negocio: API Node.js + Express =====
+# __TAG__ es el número de build de Azure DevOps. El pipeline de selmag-backend
+# lo reemplaza y aplica este archivo:  sed "s/__TAG__/123/g" | kubectl apply -f -
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,6 +9,11 @@ metadata:
   labels: { app: backend, capa: negocio }
 spec:
   replicas: 2                     # 2 copias de la API: si una falla, la otra responde
+  strategy:
+    type: RollingUpdate           # actualización sin cortes:
+    rollingUpdate:
+      maxUnavailable: 0           #   nunca baja de 2 réplicas sanas
+      maxSurge: 1                 #   crea 1 réplica nueva antes de quitar una vieja
   selector:
     matchLabels: { app: backend }
   template:
@@ -15,26 +22,29 @@ spec:
     spec:
       containers:
         - name: api
-          image: selmag-backend:latest      # imagen construida por el pipeline de selmag-backend
-          imagePullPolicy: Never            # usar la imagen local, no descargarla
+          image: selmag-backend:__TAG__     # imagen construida por el pipeline en la misma VM
+          imagePullPolicy: Never            # usar la imagen local de Docker, no descargarla
           ports:
             - containerPort: 3000
           env:
-            - { name: PORT,   value: "3000" }
-            - { name: PGHOST, value: "db" }
-            - { name: PGPORT, value: "5432" }
-            - { name: TZ,     value: "America/Lima" }
+            - { name: PORT,        value: "3000" }
+            - { name: PGHOST,      value: "db" }
+            - { name: PGPORT,      value: "5432" }
+            - { name: TZ,          value: "America/Lima" }
+            - { name: APP_VERSION, value: "__TAG__" }
             - name: PGDATABASE
               valueFrom: { secretKeyRef: { name: selmag-db, key: POSTGRES_DB } }
             - name: PGUSER
               valueFrom: { secretKeyRef: { name: selmag-db, key: POSTGRES_USER } }
             - name: PGPASSWORD
               valueFrom: { secretKeyRef: { name: selmag-db, key: POSTGRES_PASSWORD } }
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: selmag-app, key: JWT_SECRET } }
           # Kubernetes solo envía tráfico al pod cuando /api/health responde 200
           readinessProbe:
             httpGet: { path: /api/health, port: 3000 }
             initialDelaySeconds: 5
-            periodSeconds: 10
+            periodSeconds: 5
           # Si la API deja de responder, Kubernetes reinicia el pod solo
           livenessProbe:
             httpGet: { path: /api/health, port: 3000 }
@@ -44,7 +54,7 @@ spec:
             requests: { cpu: 100m, memory: 64Mi }
             limits:   { memory: 256Mi }
 ---
-# Service interno: Nginx se conecta a "backend:3000" (igual que en Docker Compose)
+# Service interno: Nginx se conecta a "backend:3000" y reparte entre las 2 réplicas
 apiVersion: v1
 kind: Service
 metadata:
@@ -52,7 +62,7 @@ metadata:
   namespace: selmag
 spec:
   type: ClusterIP
-  selector: { app: backend }      # reparte las peticiones entre las 2 réplicas
+  selector: { app: backend }
   ports:
     - port: 3000
       targetPort: 3000
